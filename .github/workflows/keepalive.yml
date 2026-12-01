@@ -1,8 +1,12 @@
-# يزور قاعدة البيانات كل يومين حتى لا يوقفها Supabase المجاني بسبب عدم النشاط
+# يزور قاعدة البيانات ثلاث مرات يومياً حتى لا يوقفها Supabase المجاني بسبب قلة النشاط.
+# Supabase يوقف المشروع المجاني إذا كان النشاط قليلاً خلال 7 أيام، ويحتاج "عدة طلبات يومياً".
+# هذا الملف يقرأ فقط ولا يغيّر أي بيانات.
 name: keep-database-awake
 on:
   schedule:
-    - cron: '17 5 */2 * *'
+    - cron: '17 2 * * *'
+    - cron: '41 10 * * *'
+    - cron: '23 18 * * *'
   workflow_dispatch:
 permissions:
   actions: write
@@ -12,13 +16,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Ping Supabase
+      - name: Ping Supabase (read-only)
         run: |
           URL=$(grep -oP "SUPABASE_URL:\s*'\K[^']+" docs/config.js)
           KEY=$(grep -oP "SUPABASE_ANON_KEY:\s*'\K[^']+" docs/config.js)
           if [[ "$URL" == YOUR* ]]; then echo "config.js غير معدّ بعد"; exit 0; fi
-          curl -fsS "$URL/rest/v1/settings?select=key&limit=1" -H "apikey: $KEY"
+          ok=0
+          for path in \
+            "rest/v1/settings?select=key&limit=5" \
+            "rest/v1/items?select=id,title&visible=eq.true&limit=5" \
+            "rest/v1/media?select=id&limit=5" \
+            "rest/v1/items?select=id&type=eq.competition&limit=3" ; do
+            for try in 1 2 3; do
+              if curl -fsS -m 30 "$URL/$path" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -o /dev/null; then
+                echo "OK  $path"; ok=$((ok+1)); break
+              fi
+              echo "retry $try: $path"; sleep 20
+            done
+          done
+          curl -fsS -m 30 "$URL/auth/v1/health" -H "apikey: $KEY" -o /dev/null && echo "OK  auth" || true
+          if [ "$ok" -eq 0 ]; then
+            echo "::error::قاعدة البيانات لا تستجيب — قد يكون Supabase أوقف المشروع. افتحي لوحة Supabase واضغطي Resume project."
+            exit 1
+          fi
       - name: Keep this schedule enabled (GitHub pauses idle schedules after 60 days)
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable" || true
