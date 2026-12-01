@@ -209,3 +209,28 @@ body.admin { background: var(--bg); }
 .sub-body p { color: var(--ink-2); font-size: 15px; white-space: pre-line; }
 .sub-body .acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
 @media (max-width: 640px) { .st-row .acts { grid-column: 1 / -1; } }
+
+/* ---------- فحص الصور بالذكاء الاصطناعي ---------- */
+.badge.danger { background: var(--danger-bg, #fde8e8); color: var(--danger); }
+.ai-bar { display: grid; gap: 12px; margin-bottom: 18px; }
+.ai-bar-text { display: flex; gap: 12px; align-items: flex-start; }
+.ai-bar-text > .icon { flex: none; width: 26px; height: 26px; color: var(--gold); margin-top: 2px; }
+.ai-bar-text p { color: var(--ink-2); font-size: 15px; line-height: 1.7; margin-top: 4px; }
+.ai-bar-acts { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.ai-lite { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; color: var(--ink-2); cursor: pointer; }
+.ai-progress { min-height: 1.4em; color: var(--brand); font-weight: 700; font-size: 14px; }
+.ai-progress:empty { display: none; }
+.sub-comp { display: flex; gap: 6px; align-items: center; color: var(--ink-2); font-size: 14px; }
+.sub-comp .icon { width: 16px; height: 16px; color: var(--gold); flex: none; }
+.ai-none { color: var(--ink-3); font-size: 14px; }
+.ai-res { border-radius: 12px; padding: 10px 12px; background: var(--muted-bg); border-inline-start: 4px solid var(--ink-3); }
+.ai-res.ai-ok { background: var(--ok-bg); border-color: var(--ok); }
+.ai-res.ai-warn { background: var(--warn-bg); border-color: var(--warn); }
+.ai-res.ai-danger { background: var(--danger-bg, #fde8e8); border-color: var(--danger); }
+.ai-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ai-score { font-weight: 700; font-size: 14px; }
+.ai-res details { margin-top: 6px; font-size: 14px; }
+.ai-res summary { cursor: pointer; color: var(--brand); font-weight: 700; }
+.ai-res summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; }
+.ai-res ul { margin: 6px 0; padding-inline-start: 20px; }
+.ai-res .hint { font-size: 13px; }

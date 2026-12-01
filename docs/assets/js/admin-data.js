@@ -47,9 +47,23 @@
   const byDateDesc = (a, b) => sortKey(b).localeCompare(sortKey(a)) || (b.id - a.id);
   const byRank = (a, b) => ((a.rank == null) - (b.rank == null)) || ((a.rank || 0) - (b.rank || 0)) || byDateDesc(a, b);
 
-  async function removeStorage(paths) {
+  async function removeStorage(paths, bucket = BUCKET) {
     const list = paths.filter(Boolean);
-    if (list.length) await sb.storage.from(BUCKET).remove(list);
+    if (list.length) await sb.storage.from(bucket).remove(list);
+  }
+  // ملفات الطالبات: الجديدة في مساحة خاصة تُفتح بروابط مؤقتة فقط
+  const PRIVATE = 'submissions';
+  async function signFiles(files) {
+    const priv = files.filter((f) => f.bucket === PRIVATE);
+    files.forEach((f) => { f.view = f.bucket === PRIVATE ? '' : f.url; });
+    if (priv.length) {
+      const { data } = await sb.storage.from(PRIVATE).createSignedUrls(priv.map((f) => f.path), 3600);
+      (data || []).forEach((d, i) => { if (d && d.signedUrl) priv[i].view = d.signedUrl; });
+    }
+  }
+  async function fileBlob(f) {
+    if (f.bucket === PRIVATE) { const r = await sb.storage.from(PRIVATE).download(f.path); if (r.error) throw new Error('تعذّر تحميل الملف'); return r.data; }
+    const r = await fetch(f.url); if (!r.ok) throw new Error('تعذّر تحميل الملف'); return r.blob();
   }
 
   const PERMS = ['add', 'edit', 'delete', 'messages', 'students'];
@@ -274,9 +288,11 @@
       const [st, regs, subs] = await Promise.all([
         sb.from('students').select('*').order('created_at', { ascending: false }),
         sb.from('registrations').select('*, students(full_name, username, grade), items(title, type, date)').order('id', { ascending: false }),
-        sb.from('submissions').select('*, students(full_name, username, grade), submission_files(*)').order('id', { ascending: false }),
+        sb.from('submissions').select('*, students(full_name, username, grade), submission_files(*), competition:items!submissions_competition_id_fkey(id, title, summary, type)').order('id', { ascending: false }),
       ]);
-      return { students: must(st), registrations: must(regs), submissions: must(subs) };
+      const submissions = must(subs);
+      await signFiles(submissions.flatMap((x) => x.submission_files || []));
+      return { students: must(st), registrations: must(regs), submissions };
     }
     if ((m = p.match(/^\/students\/([0-9a-f-]+)$/))) {
       if (method === 'PATCH') { must(await sb.from('students').update({ status: body.status }).eq('id', m[1])); return { ok: true }; }
@@ -293,18 +309,41 @@
       const type = sub.kind === 'achievement' ? 'achievement' : 'gallery';
       const row = { type, title: sub.title, summary: sub.description.slice(0, 280), body: sub.description, category: sub.category,
         people: sub.students?.full_name || '', date: D.today(), visible: true, level: type === 'achievement' ? (body.level || '') : '' };
+      // تُنسخ الملفات الخاصة أولاً إلى المساحة العامة، ثم يُنشأ العنصر — وإن فشل النسخ لا يُنشر شيء
+      const copied = []; const files = [];
+      try {
+        for (const f of (sub.submission_files || [])) {
+          let url = f.url, path = f.path;
+          if (f.bucket === PRIVATE) {
+            const blob = await fileBlob(f);
+            path = `published/sub-${sub.id}-${f.id}-${Date.now()}.${(f.path.split('.').pop() || 'bin').toLowerCase()}`;
+            const up = await sb.storage.from(BUCKET).upload(path, blob, { contentType: f.mime, cacheControl: '31536000' });
+            if (up.error) throw new Error('تعذّر نسخ الملف للنشر');
+            copied.push(path);
+            url = sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
+          }
+          files.push({ url, path, mime: f.mime, kind: f.kind, size: f.size });
+        }
+      } catch (err) { await removeStorage(copied); throw err; }
       const item = must(await sb.from('items').insert(row).select('id').single());
-      const media = (sub.submission_files || []).map((f, i) => ({ item_id: item.id, url: f.url, path: f.path, original: '', mime: f.mime, kind: f.kind, caption: '', size: f.size, sort: i + 1 }));
+      const media = files.map((f, i) => ({ item_id: item.id, ...f, original: '', caption: '', sort: i + 1 }));
       if (media.length) must(await sb.from('media').insert(media));
       must(await sb.from('submissions').update({ status: 'approved', item_id: item.id }).eq('id', sub.id));
       return { ok: true, item_id: item.id, type };
     }
+    if ((m = p.match(/^\/submissions\/(\d+)\/ai$/)) && method === 'PATCH') {
+      must(await sb.from('submissions').update({ ai_result: body.ai_result, ai_checked_at: new Date().toISOString() }).eq('id', +m[1]));
+      return { ok: true };
+    }
     if ((m = p.match(/^\/submissions\/(\d+)$/))) {
       if (method === 'PATCH') { must(await sb.from('submissions').update({ status: body.status, admin_note: String(body.admin_note || '').slice(0, 500) }).eq('id', +m[1])); return { ok: true }; }
       if (method === 'DELETE') {
-        const sub = must(await sb.from('submissions').select('status, submission_files(path)').eq('id', +m[1]).single());
+        const sub = must(await sb.from('submissions').select('status, submission_files(path, bucket)').eq('id', +m[1]).single());
         must(await sb.from('submissions').delete().eq('id', +m[1]));
-        if (sub.status !== 'approved') await removeStorage((sub.submission_files || []).map((f) => f.path));
+        const fl = sub.submission_files || [];
+        // الملفات الخاصة نسخة مستقلة فتُحذف دائماً؛ القديمة العامة تبقى إن كانت منشورة
+        await removeStorage(fl.filter((f) => f.bucket === PRIVATE).map((f) => f.path), PRIVATE);
+        if (sub.status !== 'approved') await removeStorage(fl.filter((f) => f.bucket !== PRIVATE).map((f) => f.path));
         return { ok: true };
       }
     }
@@ -323,5 +362,5 @@
     return { user: session.user, access: { ...data, perms: data.perms || {} } };
   }
 
-  window.IbdaaAdmin = { adminApi, uploadMedia, currentAdmin, seedDemo, MAX_BYTES, PERMS };
+  window.IbdaaAdmin = { adminApi, uploadMedia, currentAdmin, seedDemo, MAX_BYTES, PERMS, fileBlob };
 })();

@@ -657,23 +657,38 @@
     }
 
     if (tab === 'submissions') {
-      body.innerHTML = d.submissions.length ? `<div class="sub-grid">${sortP(d.submissions).map((sb_) => {
-        const files = sb_.submission_files || [];
-        return `<article class="sub-card" data-id="${sb_.id}">
-          <div class="sub-media">${files.slice(0, 4).map((f) => f.kind === 'image' ? `<a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="" loading="lazy"></a>` : `<a href="${esc(f.url)}" target="_blank" rel="noopener" class="sub-file">${icon(f.kind === 'video' ? 'video' : 'file-text')}<span>${f.kind === 'video' ? 'فيديو' : 'PDF'}</span></a>`).join('') || `<span class="sub-file">${icon('image')}<span>بدون ملفات</span></span>`}</div>
-          <div class="sub-body"><div class="tags" style="display:flex;gap:6px;flex-wrap:wrap">${stb(sb_.status, 'منشور')}<span class="badge muted">${sb_.kind === 'achievement' ? 'إنجاز' : 'عمل إبداعي'}</span>${sb_.category ? `<span class="badge">${esc(sb_.category)}</span>` : ''}</div>
-            <h3>${esc(sb_.title)}</h3><small>${esc(sb_.students?.full_name || '')} — ${esc(sb_.students?.grade || '')} — ${fmtDate(sb_.created_at)}</small>
-            ${sb_.description ? `<p>${esc(sb_.description)}</p>` : ''}${sb_.admin_note ? `<p class="hint">ملاحظتك: ${esc(sb_.admin_note)}</p>` : ''}
-            <div class="acts">${sb_.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-pub>${icon('check')} ${sb_.kind === 'achievement' ? 'نشر في الإنجازات' : 'نشر في المعرض'}</button><button class="btn btn-sm btn-ghost" data-rej>رفض</button>` : ''}
-              ${sb_.item_id ? `<a class="btn btn-sm btn-ghost" href="${sb_.kind === 'achievement' ? 'achievements' : 'gallery'}.html?id=${sb_.item_id}" target="_blank" rel="noopener">${icon('external-link')} عرض</a>` : ''}
-              <button class="act danger" data-del aria-label="حذف">${icon('trash-2')}</button></div></div></article>`;
-      }).join('')}</div>` : `<div class="empty">${icon('upload')}<h3>لا توجد أعمال مرفوعة بعد</h3><p>تظهر هنا أعمال الطالبات وإنجازاتهن لتراجعيها وتنشريها بضغطة.</p></div>`;
+      const subs = d.submissions;
+      const unchecked = subs.filter((x) => x.status === 'pending' && !x.ai_result && (x.submission_files || []).some((f) => f.kind === 'image')).length;
+      body.innerHTML = `<div class="ai-bar panel">
+          <div class="ai-bar-text">${icon('sparkles')}<div><b>فحص الصور بالذكاء الاصطناعي</b>
+            <p>يقارن كل صورة بوصف المسابقة ويقترح: مرتبطة، غير مرتبطة، أو تحتاج مراجعة. يعمل على جهازك مجاناً ولا يرسل الصور لأي جهة، ولا ينشر شيئاً — النشر بيدك دائماً.
+            أول مرة يُنزّل حوالي 270 ميجابايت (يُفضّل Wi-Fi)، وبعدها يعمل مباشرة.</p></div></div>
+          <div class="ai-bar-acts">
+            <button class="btn btn-sm btn-primary" id="ai-all" ${unchecked ? '' : 'disabled'}>${icon('sparkles')} افحصي الجديدة${unchecked ? ` (${unchecked})` : ''}</button>
+            <label class="ai-lite"><input type="checkbox" id="ai-lite"> فحص بسيط بدون ذكاء اصطناعي (للأجهزة الضعيفة)</label>
+          </div>
+          <p class="ai-progress" id="ai-progress" role="status" aria-live="polite"></p>
+        </div>` + (subs.length ? `<div class="sub-grid">${sortP(subs).map((sb_) => subCard(sb_)).join('')}</div>` : `<div class="empty">${icon('upload')}<h3>لا توجد أعمال مرفوعة بعد</h3><p>تظهر هنا أعمال الطالبات وإنجازاتهن لتراجعيها وتنشريها بضغطة.</p></div>`);
+      try { $('#ai-lite').checked = localStorage.getItem('ibdaa-ai-lite') === '1'; } catch { /* تجاهل */ }
+      $('#ai-lite').onchange = (e) => { try { localStorage.setItem('ibdaa-ai-lite', e.target.checked ? '1' : '0'); } catch { /* تجاهل */ } };
+      const busy = (on) => $$('#st-body [data-ai], #ai-all').forEach((b) => { b.disabled = on || (b.id === 'ai-all' && !unchecked); });
+      $('#ai-all').onclick = async () => {
+        busy(true);
+        const list = subs.filter((x) => x.status === 'pending' && !x.ai_result && (x.submission_files || []).some((f) => f.kind === 'image'));
+        let n = 0;
+        for (const sb_ of list) { n++; try { await runAI(sb_, subs, `طلب ${n} من ${list.length}: `); } catch (err) { toast(err.message, 'err'); break; } }
+        $('#ai-progress').textContent = ''; busy(false); studentsView('submissions');
+      };
       body.onclick = async (e) => {
         const card = e.target.closest('[data-id]'); if (!card) return;
-        const id = card.dataset.id;
+        const id = card.dataset.id; const sub = subs.find((x) => String(x.id) === id);
         try {
-          if (e.target.closest('[data-pub]')) {
-            if (!(await confirmBox('نشر العمل', 'سيظهر العمل في الموقع باسم الطالبة. يمكنك تعديله لاحقاً من قسمه.', 'نشر', false))) return;
+          if (e.target.closest('[data-ai]')) {
+            busy(true);
+            try { await runAI(sub, subs, ''); } finally { $('#ai-progress').textContent = ''; busy(false); }
+          } else if (e.target.closest('[data-pub]')) {
+            const warn = sub.ai_result?.verdict === 'unrelated' ? 'تنبيه: الفحص الآلي يقترح أن الصورة غير مرتبطة بالمسابقة. تأكدي بنفسك قبل النشر. ' : '';
+            if (!(await confirmBox('نشر العمل', warn + 'سيظهر العمل في الموقع باسم الطالبة. يمكنك تعديله لاحقاً من قسمه.', 'نشر', false))) return;
             const r = await api(`/submissions/${id}/publish`, json('POST', {})); toast(r.type === 'achievement' ? 'نُشر في الإنجازات' : 'نُشر في معرض الإبداع');
           } else if (e.target.closest('[data-rej]')) {
             const note = prompt('سبب الرفض أو ملاحظة للطالبة (اختياري):') ?? null;
@@ -687,6 +702,81 @@
         } catch (err) { toast(err.message, 'err'); }
       };
     }
+  }
+
+  // ---------- بطاقة العمل المرفوع مع نتيجة الفحص ----------
+  const AI_V = {
+    relevant: ['مرتبطة بالمسابقة', 'ok'],
+    unrelated: ['غير مرتبطة', 'danger'],
+    uncertain: ['غير متأكد — تحتاج مراجعتك', 'warn'],
+  };
+  function aiBox(r) {
+    if (!r) return '<p class="ai-none">لم تُفحص الصور بعد.</p>';
+    const [label, cls] = AI_V[r.verdict] || AI_V.uncertain;
+    const target = r.target?.kind === 'competition' ? `وصف «${esc(r.target.title)}»` : 'عنوان العمل ووصفه (غير مرتبط بمسابقة)';
+    return `<div class="ai-res ai-${cls}"><div class="ai-head"><span class="badge ${cls}">${label}</span>
+        ${r.score != null ? `<span class="ai-score">نسبة الارتباط ${r.score}%</span>` : ''}
+        ${r.method === 'fallback' ? '<span class="badge muted">فحص بسيط</span>' : ''}</div>
+      <details><summary>كيف حُكم؟</summary>
+        <p>قورنت الصور بـ${target}${r.understood?.length ? `؛ فهمه النموذج هكذا: <span dir="ltr">${esc(r.understood[0])}</span>` : ''}.</p>
+        <ul>${(r.images || []).map((im, i) => `<li>صورة ${i + 1}: ${(AI_V[im.verdict] || AI_V.uncertain)[0]}${im.score != null ? ` (${im.score}%)` : ''}${im.note ? ` — ${esc(im.note)}` : ''}</li>`).join('')}</ul>
+        ${(r.notes || []).map((n) => `<p class="hint">${esc(n)}</p>`).join('')}
+        <p class="hint">مرتبطة إذا كانت النسبة ${Math.round((r.thresholds?.relevant || 0.7) * 100)}% أو أكثر، وغير مرتبطة إذا كانت ${Math.round((r.thresholds?.unrelated || 0.25) * 100)}% أو أقل. ${r.method === 'fallback' ? 'الفحص البسيط لا يرى محتوى الصورة: يكشف الصور الفارغة والمكررة فقط، ولا يحكم بالارتباط أبداً.' : 'النتيجة اقتراح وقد يخطئ النموذج، والقرار لك.'}</p>
+      </details></div>`;
+  }
+  function subCard(sb_) {
+    const files = sb_.submission_files || [];
+    const hasImg = files.some((f) => f.kind === 'image');
+    const media = files.slice(0, 4).map((f) => {
+      if (!f.view) return `<span class="sub-file">${icon('lock')}<span>غير متاح</span></span>`;
+      return f.kind === 'image' ? `<a href="${esc(f.view)}" target="_blank" rel="noopener"><img src="${esc(f.view)}" alt="" loading="lazy"></a>` : `<a href="${esc(f.view)}" target="_blank" rel="noopener" class="sub-file">${icon(f.kind === 'video' ? 'video' : 'file-text')}<span>${f.kind === 'video' ? 'فيديو' : 'PDF'}</span></a>`;
+    }).join('') || `<span class="sub-file">${icon('image')}<span>بدون ملفات</span></span>`;
+    return `<article class="sub-card" data-id="${sb_.id}">
+      <div class="sub-media">${media}</div>
+      <div class="sub-body"><div class="tags" style="display:flex;gap:6px;flex-wrap:wrap">${stb(sb_.status, 'منشور')}<span class="badge muted">${sb_.kind === 'achievement' ? 'إنجاز' : 'عمل إبداعي'}</span>${sb_.category ? `<span class="badge">${esc(sb_.category)}</span>` : ''}</div>
+        <h3>${esc(sb_.title)}</h3><small>${esc(sb_.students?.full_name || '')} — ${esc(sb_.students?.grade || '')} — ${fmtDate(sb_.created_at)}</small>
+        <p class="sub-comp">${icon('trophy')} ${sb_.competition ? `مشاركة في: <b>${esc(sb_.competition.title)}</b>` : 'عمل عام (غير مرتبط بمسابقة)'}</p>
+        ${sb_.description ? `<p>${esc(sb_.description)}</p>` : ''}${sb_.admin_note ? `<p class="hint">ملاحظتك: ${esc(sb_.admin_note)}</p>` : ''}
+        ${hasImg ? aiBox(sb_.ai_result) : ''}
+        <div class="acts">${sb_.status === 'pending' ? `<button class="btn btn-sm btn-primary" data-pub>${icon('check')} ${sb_.kind === 'achievement' ? 'نشر في الإنجازات' : 'نشر في المعرض'}</button><button class="btn btn-sm btn-ghost" data-rej>رفض</button>` : ''}
+          ${hasImg && sb_.status === 'pending' ? `<button class="btn btn-sm btn-ghost" data-ai>${icon('sparkles')} ${sb_.ai_result ? 'إعادة الفحص' : 'افحصي الصور'}</button>` : ''}
+          ${sb_.item_id ? `<a class="btn btn-sm btn-ghost" href="${sb_.kind === 'achievement' ? 'achievements' : 'gallery'}.html?id=${sb_.item_id}" target="_blank" rel="noopener">${icon('external-link')} عرض</a>` : ''}
+          <button class="act danger" data-del aria-label="حذف">${icon('trash-2')}</button></div></div></article>`;
+  }
+
+  // ---------- تشغيل الفحص ----------
+  let aiLoading = null;
+  function loadAI() {
+    if (window.IbdaaAI) return Promise.resolve(window.IbdaaAI);
+    if (!aiLoading) aiLoading = new Promise((res, rej) => {
+      const sc = document.createElement('script'); sc.src = 'assets/js/ai-verify.js?v=1'; sc.onload = () => res(window.IbdaaAI); sc.onerror = () => { aiLoading = null; rej(new Error('تعذّر تحميل أداة الفحص')); };
+      document.head.append(sc);
+    });
+    return aiLoading;
+  }
+  async function runAI(sub, all, prefix) {
+    const prog = (t) => { const el = $('#ai-progress'); if (el) el.textContent = prefix + t; };
+    prog('تجهيز الفحص…');
+    const AI = await loadAI();
+    const files = sub.submission_files || [];
+    const imgs = files.filter((f) => f.kind === 'image');
+    const images = [];
+    for (const f of imgs) { try { images.push({ path: f.path, blob: await A().fileBlob(f) }); } catch { images.push({ path: f.path, blob: null }); } }
+    const items = await window.IbdaaData.loadAll(true).catch(() => []);
+    const comps = items.filter((i) => ['competition', 'event'].includes(i.type));
+    const target = sub.competition
+      ? { kind: 'competition', id: sub.competition.id, title: sub.competition.title, summary: sub.competition.summary || '' }
+      : { kind: 'self', title: sub.title, summary: sub.description || '' };
+    const others = comps.filter((c) => !sub.competition || c.id !== sub.competition.id).map((c) => ({ title: c.title }));
+    const knownHashes = all.filter((x) => x.id !== sub.id).flatMap((x) => (x.ai_result?.images || []).map((im) => ({ hash: im.hash, submissionId: x.id })));
+    let lite = false; try { lite = localStorage.getItem('ibdaa-ai-lite') === '1'; } catch { /* تجاهل */ }
+    const ok = images.filter((x) => x.blob);
+    const result = await AI.check({ target, others, images: ok, skipped: files.length - imgs.length + (images.length - ok.length), knownHashes, mode: lite ? 'fallback' : 'auto', onProgress: prog });
+    await api(`/submissions/${sub.id}/ai`, json('PATCH', { ai_result: result }));
+    sub.ai_result = result;
+    const card = document.querySelector(`.sub-card[data-id="${sub.id}"]`);
+    if (card) card.outerHTML = subCard(sub);
+    return result;
   }
 
   // ---------- المعلمات والصلاحيات ----------

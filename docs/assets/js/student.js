@@ -214,6 +214,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       return blob && blob.size < file.size ? new File([blob], 'image.jpg', { type: 'image/jpeg' }) : file;
     } catch { return file; }
   }
+  const PRIVATE = 'submissions';
+  // روابط مؤقتة (ساعة) للملفات الخاصة، والرابط العادي للملفات القديمة
+  async function fileUrls(files) {
+    const out = {}; const priv = files.filter((x) => x.bucket === PRIVATE);
+    files.filter((x) => x.bucket !== PRIVATE).forEach((x) => { out[x.id] = x.url; });
+    if (priv.length) {
+      const { data } = await sb.storage.from(PRIVATE).createSignedUrls(priv.map((x) => x.path), 3600);
+      (data || []).forEach((d, i) => { if (d && d.signedUrl) out[priv[i].id] = d.signedUrl; });
+    }
+    return out;
+  }
   const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'application/pdf': 'pdf' };
 
   async function workTab(me) {
@@ -223,6 +234,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         <div class="form-grid">
           <label class="field">النوع<select class="input" name="kind"><option value="work">عمل إبداعي (رسم، تصميم، مشروع…)</option><option value="achievement">إنجاز أو شهادة</option></select></label>
           <label class="field">التصنيف<input class="input" name="category" list="cats" maxlength="80" placeholder="مثال: فنية"><datalist id="cats"><option>فنية</option><option>علمية</option><option>ثقافية</option><option>تقنية</option><option>رياضية</option></datalist></label>
+          <label class="field full">تابع لأي مسابقة أو فعالية؟<select class="input" name="competition_id"><option value="">بدون — عمل عام</option></select></label>
           <label class="field full">العنوان *<input class="input" name="title" maxlength="200" required></label>
           <label class="field full">وصف قصير<textarea class="input" name="description" maxlength="3000" style="min-height:90px"></textarea></label>
           <label class="field full">الملفات (صور، فيديو حتى 50 ميجابايت، أو PDF)<input class="input" type="file" name="files" multiple accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime,application/pdf"></label>
@@ -231,6 +243,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         <button class="btn btn-primary">${icon('send')} إرسال للمراجعة</button>
       </form><h3 style="font-size:22px;margin-bottom:12px">ما أرسلتِه</h3><div id="subs" class="join-list"></div>`;
     const f = $('#up');
+    D.loadAll().then((all) => {
+      const opts = all.filter((i) => i.visible && ['competition', 'event'].includes(i.type) && i.computed_status !== 'closed');
+      f.elements.competition_id.insertAdjacentHTML('beforeend', opts.map((i) => `<option value="${i.id}">${esc(i.title)}</option>`).join(''));
+    }).catch(() => {});
     const msg = (t, ok) => { const m = $('.form-msg', f); m.textContent = t; m.style.color = ok ? 'var(--ok)' : 'var(--danger)'; };
     f.onsubmit = async (e) => {
       e.preventDefault();
@@ -243,21 +259,22 @@ document.addEventListener('DOMContentLoaded', async () => {
       const big = files.find((x) => !x.type.startsWith('image/') && x.size > MAX);
       if (big) return msg(`الملف أكبر من 50 ميجابايت: ${big.name}`);
       const btn = $('button', f); btn.disabled = true;
-      const { data: sub, error } = await sb.from('submissions').insert({ kind: f.elements.kind.value, title, description: f.elements.description.value.trim(), category: f.elements.category.value.trim() }).select('id').single();
+      const { data: sub, error } = await sb.from('submissions').insert({ kind: f.elements.kind.value, title, description: f.elements.description.value.trim(), category: f.elements.category.value.trim(), competition_id: +f.elements.competition_id.value || null }).select('id').single();
       if (error) { btn.disabled = false; return msg('تعذّر الإرسال، حاولي مجدداً.'); }
-      let done = 0;
+      let done = 0, failed = 0;
       for (const raw of files) {
         msg(`جارٍ رفع الملفات ${done + 1} من ${files.length}…`, true);
         const file = await compress(raw);
         const path = `submissions/${me.id}/${sub.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${EXT[file.type]}`;
-        const up = await sb.storage.from('media').upload(path, file, { contentType: file.type, cacheControl: '31536000' });
+        // مساحة خاصة: لا تُفتح برابط عام، تراها الطالبة والمسؤولة فقط
+        const up = await sb.storage.from(PRIVATE).upload(path, file, { contentType: file.type, cacheControl: '3600' });
         if (!up.error) {
-          const url = sb.storage.from('media').getPublicUrl(path).data.publicUrl;
-          await sb.from('submission_files').insert({ submission_id: sub.id, url, path, mime: file.type, kind: file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'pdf', size: file.size });
-        }
+          await sb.from('submission_files').insert({ submission_id: sub.id, bucket: PRIVATE, url: '', path, mime: file.type, kind: file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'pdf', size: file.size });
+        } else failed++;
         done++;
       }
-      btn.disabled = false; f.reset(); msg('وصل عملك لمسؤولة النشاط للمراجعة.', true);
+      btn.disabled = false; f.reset();
+      msg(failed ? `وصل عملك، لكن تعذّر رفع ${failed} من الملفات. احذفيه وأعيدي المحاولة.` : 'وصل عملك لمسؤولة النشاط للمراجعة.', !failed);
       loadSubs();
     };
     loadSubs();
@@ -266,18 +283,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     const box = $('#subs'); if (!box) return;
     const { data } = await sb.from('submissions').select('*, submission_files(*)').order('id', { ascending: false });
     const list = data || [];
+    const urls = await fileUrls(list.flatMap((s) => s.submission_files || []));
     box.innerHTML = list.length ? list.map((s) => {
       const img = (s.submission_files || []).find((x) => x.kind === 'image');
-      return `<div class="join-row"><div class="th">${img ? `<img src="${esc(img.url)}" alt="">` : icon(s.kind === 'achievement' ? 'award' : 'palette')}</div>
+      const src = img && urls[img.id];
+      return `<div class="join-row"><div class="th">${src ? `<img src="${esc(src)}" alt="">` : icon(s.kind === 'achievement' ? 'award' : 'palette')}</div>
         <div class="tt"><b>${esc(s.title)}</b><small>${s.kind === 'achievement' ? 'إنجاز' : 'عمل إبداعي'} — ${fmtDate(s.created_at)}${s.admin_note ? ` — ملاحظة المسؤولة: ${esc(s.admin_note)}` : ''}</small></div>
         <div class="acts">${badge(s.status)}${s.status === 'pending' ? `<button class="btn btn-ghost btn-sm" data-del="${s.id}">حذف</button>` : ''}</div></div>`;
     }).join('') : '<p style="color:var(--ink-3)">لم ترسلي أعمالاً بعد.</p>';
     $$('[data-del]', box).forEach((b) => b.onclick = async () => {
       const s = list.find((x) => x.id === +b.dataset.del);
-      const paths = (s.submission_files || []).map((x) => x.path);
+      const fl = s.submission_files || [];
       const { error } = await sb.from('submissions').delete().eq('id', s.id);
       if (error) return I.toast('تعذّر الحذف', 'err');
-      if (paths.length) await sb.storage.from('media').remove(paths);
+      for (const b of ['media', PRIVATE]) { const ps = fl.filter((x) => (x.bucket || 'media') === b).map((x) => x.path); if (ps.length) await sb.storage.from(b).remove(ps); }
       I.toast('حُذف'); loadSubs();
     });
   }
